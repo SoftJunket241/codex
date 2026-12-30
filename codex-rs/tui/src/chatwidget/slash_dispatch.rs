@@ -496,6 +496,16 @@ impl ChatWidget {
                 self.input_queue.user_turn_pending_start = true;
                 self.app_event_tx.compact();
             }
+            SlashCommand::ReloadContext => {
+                let Some(thread_id) = self.thread_id else {
+                    self.add_error_message(
+                        "Wait for this chat to start before reloading context limits.".into(),
+                    );
+                    return;
+                };
+                self.app_event_tx
+                    .send(AppEvent::ReloadContext { thread_id });
+            }
             SlashCommand::Recap => {
                 let Some(thread_id) = self.thread_id else {
                     self.add_error_message(
@@ -1521,6 +1531,7 @@ impl ChatWidget {
             | SlashCommand::App
             | SlashCommand::Rename
             | SlashCommand::Voice
+            | SlashCommand::ReloadContext
             | SlashCommand::Recap
             | SlashCommand::TestApproval => QueueDrain::Continue,
             SlashCommand::Cd => match self.thread_id {

@@ -214,6 +214,55 @@ async fn slash_compact_eagerly_queues_follow_up_before_turn_start() {
 }
 
 #[tokio::test]
+async fn reload_context_targets_current_thread_and_preserves_counts() {
+    let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    let thread_id = ThreadId::new();
+    chat.thread_id = Some(thread_id);
+    let mut usage = TokenUsageInfo {
+        total_token_usage: TokenUsage {
+            total_tokens: 120_000,
+            ..Default::default()
+        },
+        last_token_usage: TokenUsage {
+            total_tokens: 42_000,
+            ..Default::default()
+        },
+        model_context_window: Some(100_000),
+    };
+    chat.set_token_info(Some(usage.clone()));
+    submit_composer_text(&mut chat, "/reload-context");
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok()).any(|event| matches!(
+            event,
+            AppEvent::ReloadContext { thread_id: id } if id == thread_id
+        ))
+    );
+    assert_matches!(op_rx.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(chat.token_info, Some(usage.clone()));
+    chat.apply_context_limits(codex_app_server_protocol::ThreadContextReloadResponse {
+        model_context_window: Some(200_000),
+        auto_compact_token_limit: Some(180_000),
+    });
+    usage.model_context_window = Some(200_000);
+    assert_eq!(chat.token_info, Some(usage));
+    assert_eq!(chat.status_line_context_window_size(), Some(200_000));
+}
+
+#[tokio::test]
+async fn reload_context_does_not_interrupt_active_turn() {
+    let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.thread_id = Some(ThreadId::new());
+    handle_turn_started(&mut chat, "turn-1");
+    chat.dispatch_command(SlashCommand::ReloadContext);
+    assert!(
+        !std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|event| matches!(event, AppEvent::ReloadContext { .. }))
+    );
+    assert_matches!(op_rx.try_recv(), Err(TryRecvError::Empty));
+    assert!(chat.bottom_pane.is_task_running());
+}
+
+#[tokio::test]
 async fn slash_recap_requests_generation_for_current_thread() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     let thread_id = ThreadId::new();

@@ -1,17 +1,97 @@
 use super::session::Session;
 use super::turn_context::TurnContext;
+use crate::ThreadContextLimits;
 use crate::config::Config;
+use crate::state::SessionState;
 use codex_features::Feature;
 use codex_protocol::ContextWindowId;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
+use codex_protocol::error::CodexErr;
+use codex_protocol::error::Result as CodexResult;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ModelInfo;
+use std::sync::Arc;
 
 // A worker can stop between calling new_context and taking its next step.
 // Keep the request on that execution so the next turn cannot reset its own history.
 struct RequestedReset(ContextWindowId);
 
 impl Session {
+    pub(crate) async fn reload_context_limits(
+        &self,
+        expected: &Arc<Config>,
+        next: &Config,
+    ) -> CodexResult<ThreadContextLimits> {
+        // ModelInfo computes the default threshold as (window * 9) / 10.
+        if next
+            .model_context_window
+            .is_some_and(|n| n <= 0 || n > i64::MAX / 9)
+            || next.model_auto_compact_token_limit.is_some_and(|n| n <= 0)
+        {
+            return Err(CodexErr::InvalidRequest(
+                "invalid context or auto-compaction limit".into(),
+            ));
+        }
+        let (settings, mut overrides) = {
+            let state = self.state.lock().await;
+            let config = &state.session_configuration;
+            (
+                Arc::clone(&config.step_settings),
+                config.model_info_overrides.clone(),
+            )
+        };
+        overrides.context_window = next.model_context_window;
+        overrides.auto_compact_token_limit = next.model_auto_compact_token_limit;
+        // Resolve through the same catalog as a new turn, outside the session locks.
+        let model = settings
+            .resolve_model_info(self.services.models_manager.as_ref(), &overrides)
+            .await;
+
+        let mut config = expected.as_ref().clone();
+        config.model_context_window = overrides.context_window;
+        config.model_auto_compact_token_limit = overrides.auto_compact_token_limit;
+
+        // Keep turn admission out of the update without waiting on it under the state lock.
+        let mut state = self.state.lock().await;
+        let active = self.active_turn.try_lock().map_err(|_| {
+            CodexErr::InvalidRequest("thread is busy, please retry the reload".into())
+        })?;
+        if active.is_some() {
+            return Err(CodexErr::InvalidRequest(
+                "wait for the current turn to finish before reloading context limits".into(),
+            ));
+        }
+        let session = &state.session_configuration;
+        if !Arc::ptr_eq(expected, &session.original_config_do_not_use)
+            || !Arc::ptr_eq(&settings, &session.step_settings)
+        {
+            return Err(CodexErr::InvalidRequest(
+                "thread settings changed during reload, please retry".into(),
+            ));
+        }
+        let status = context_window_token_status_with_state(&state, &config, &model);
+        if let Some(limit) = status.full_context_window_limit
+            && status.active_context_tokens >= limit
+        {
+            let used = status.active_context_tokens;
+            return Err(CodexErr::InvalidRequest(format!(
+                "This chat uses about {used} tokens and the requested window allows {limit}. Run /compact first or choose a larger window."
+            )));
+        }
+        let limits = ThreadContextLimits {
+            model_context_window: status.full_context_window_limit,
+            auto_compact_token_limit: status.auto_compact_scope_limit,
+        };
+        // Publish both inputs to future turns without changing usage or history boundaries.
+        state.session_configuration.original_config_do_not_use = Arc::new(config);
+        state.session_configuration.model_info_overrides = overrides;
+        if let Some(mut info) = state.token_info() {
+            info.model_context_window = limits.model_context_window;
+            state.set_token_info(Some(info));
+        }
+        Ok(limits)
+    }
+
     pub(crate) async fn request_new_context_window(&self, turn: &TurnContext) {
         let state = self.state.lock().await;
         let window = state.auto_compact_window_ids().window_id.clone();
@@ -112,6 +192,14 @@ async fn context_window_token_status_with_config(
     model_info: &ModelInfo,
 ) -> ContextWindowTokenStatus {
     let state = sess.state.lock().await;
+    context_window_token_status_with_state(&state, config, model_info)
+}
+
+fn context_window_token_status_with_state(
+    state: &SessionState,
+    config: &Config,
+    model_info: &ModelInfo,
+) -> ContextWindowTokenStatus {
     let active_context_tokens = state.history.total_token_usage_for_compaction(
         config.features.enabled(Feature::FileImageTokenAccounting),
     );
@@ -140,9 +228,7 @@ async fn context_window_token_status_with_config(
         };
 
     // The model's full context window is a hard cap, independent of the auto-compaction scope.
-    let full_context_window_limit = model_info.resolved_context_window().map(|context_window| {
-        context_window.saturating_mul(model_info.effective_context_window_percent) / 100
-    });
+    let full_context_window_limit = model_info.usable_context_window();
 
     // Report remaining tokens against the base (unbuffered) window, capped by the full context.
     let base_window_tokens_remaining = [

@@ -207,7 +207,7 @@ impl ResolvedStepSettings {
     }
 }
 
-/// Explicit startup overrides applied to catalog-derived model metadata.
+/// Explicit overrides applied to catalog-derived model metadata.
 /// Construct from `Config::to_models_manager_config()` so model-derived base
 /// instructions are not mistaken for explicit overrides.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -284,7 +284,7 @@ impl StepSettings {
         )
     }
 
-    /// Resolves the selected model using the session's explicit startup overrides.
+    /// Resolves the selected model using the session's current overrides.
     pub(super) async fn resolve_model_info(
         &self,
         models_manager: &dyn ModelsManager,

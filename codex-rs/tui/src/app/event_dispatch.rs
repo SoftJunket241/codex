@@ -2304,6 +2304,29 @@ impl App {
             AppEvent::OpenKeymapDebug => {
                 self.thread_views.current_mut().chat_widget.open_keymap_debug(&self.keymap);
             }
+            AppEvent::ReloadContext { thread_id } => {
+                if self.current_displayed_thread_id() == Some(thread_id) {
+                    let key = app_server.backend_id().thread(thread_id);
+                    let mut server = app_server.request_view();
+                    self.chat_widget.event_sender().send_when_ready(async move {
+                        let result = server.thread_context_reload(thread_id).await
+                            .map_err(|err| format!("{err:#}"));
+                        AppEvent::ContextReloaded { key, result }
+                    });
+                }
+            }
+            AppEvent::ContextReloaded { key, result } => {
+                if app_server.backend_id() == key.backend_id
+                    && self.current_displayed_thread_id() == Some(key.thread_id)
+                {
+                    match result {
+                        Ok(limits) => self.chat_widget.apply_context_limits(limits),
+                        Err(err) => self.chat_widget.add_error_message(format!(
+                            "Could not reload context limits. {err}"
+                        )),
+                    }
+                }
+            }
             AppEvent::GenerateRecap { thread_id } => {
                 if self.current_displayed_thread_id() == Some(thread_id) {
                     self.request_recap(app_server, thread_id, RecapTrigger::Manual);

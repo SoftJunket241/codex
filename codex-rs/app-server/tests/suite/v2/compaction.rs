@@ -10,6 +10,7 @@ use app_test_support::ChatGptAuthFixture;
 use app_test_support::MockResponsesConfig;
 use app_test_support::TestAppServer;
 use app_test_support::write_chatgpt_auth;
+use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::CodexErrorInfo;
 use codex_app_server_protocol::ItemCompletedNotification;
 use codex_app_server_protocol::ItemStartedNotification;
@@ -19,6 +20,8 @@ use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ResponseUsageMetadata;
 use codex_app_server_protocol::ThreadCompactStartParams;
 use codex_app_server_protocol::ThreadCompactStartResponse;
+use codex_app_server_protocol::ThreadContextReloadParams;
+use codex_app_server_protocol::ThreadContextReloadResponse;
 use codex_app_server_protocol::ThreadForkParams;
 use codex_app_server_protocol::ThreadForkResponse;
 use codex_app_server_protocol::ThreadHistoryMode;
@@ -27,6 +30,7 @@ use codex_app_server_protocol::ThreadResumeParams;
 use codex_app_server_protocol::ThreadResumeResponse;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadStartResponse;
+use codex_app_server_protocol::ThreadTokenUsageUpdatedNotification;
 use codex_app_server_protocol::TokenUsageBreakdown;
 use codex_app_server_protocol::TurnCompletedNotification;
 use codex_app_server_protocol::TurnStartParams;
@@ -464,6 +468,76 @@ async fn auto_compaction_emits_started_and_completed_items(route: CompactionRout
         }
     }
 
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reload_context_limits_only_affects_the_requested_thread() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let replies = [
+        ("first", 120),
+        ("next", 60_000),
+        ("other", 120),
+        ("summary", 200),
+        ("after", 120),
+    ]
+    .map(|(id, tokens)| {
+        responses::sse(vec![
+            responses::ev_assistant_message(id, "ok"),
+            responses::ev_completed_with_tokens(id, tokens),
+        ])
+    });
+    let requests = responses::mount_sse_sequence(&server, replies.to_vec()).await;
+    let home = TempDir::new()?;
+    let write_limits = |window: i64, threshold: i64| {
+        compaction_config(&server.uri(), threshold)
+            .with_root_config(&format!("model_context_window = {window}"))
+            .write(home.path())
+    };
+    write_limits(64_000, 50_000)?;
+    let mut mcp = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .with_env_overrides(&[("OPENAI_API_KEY", None)])
+        .build_initialized_with_timeout(DEFAULT_READ_TIMEOUT)
+        .await?;
+    let target = start_thread(&mut mcp).await?;
+    let other = start_thread(&mut mcp).await?;
+    send_turn_and_wait(&mut mcp, &target, "keep this history").await?;
+    write_limits(128_000, 100_000)?;
+    let reload = |request_id| ClientRequest::ThreadContextReload {
+        request_id,
+        params: ThreadContextReloadParams {
+            thread_id: target.clone(),
+        },
+    };
+    let limits: ThreadContextReloadResponse = mcp.request(reload).await?;
+    assert_eq!(limits.model_context_window, Some(121_600));
+    assert_eq!(limits.auto_compact_token_limit, Some(100_000));
+    for (thread_id, expected) in [(&target, 121_600), (&other, 60_800)] {
+        mcp.clear_message_buffer();
+        let turn = send_turn_and_wait(&mut mcp, thread_id, "follow up").await?;
+        let usage: ThreadTokenUsageUpdatedNotification = timeout(
+            DEFAULT_READ_TIMEOUT,
+            mcp.read_notification("thread/tokenUsage/updated"),
+        )
+        .await??;
+        assert_eq!(usage.turn_id, turn);
+        assert_eq!(usage.token_usage.model_context_window, Some(expected));
+    }
+    // Lowering the threshold below the last usage only compacts on the next turn.
+    write_limits(128_000, 40_000)?;
+    let lowered: ThreadContextReloadResponse = mcp.request(reload).await?;
+    assert_eq!(lowered.auto_compact_token_limit, Some(40_000));
+    assert_eq!(requests.requests().len(), 3);
+    send_turn_and_wait(&mut mcp, &target, "after reload").await?;
+    let compacted = wait_for_context_compaction_completed(&mut mcp).await?;
+    assert_eq!(compacted.thread_id, target);
+    let requests = requests.requests();
+    assert_eq!(requests.len(), 5);
+    assert!(requests[1].body_contains_text("keep this history"));
+    assert!(requests[3].body_contains_text(COMPACT_PROMPT));
+    assert!(requests[4].body_contains_text("after reload"));
     Ok(())
 }
 

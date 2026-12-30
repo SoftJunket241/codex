@@ -883,6 +883,25 @@ Read the selection from `threadSettings.disabledPluginIds` in
 across resume. Forks restore the selection from the history retained at the
 requested fork boundary.
 
+# Reload context limits
+
+The experimental `thread/context/reload` method reads the current configuration
+for one loaded, idle thread. It applies only `model_context_window` and
+`model_auto_compact_token_limit`, respecting the thread's configuration layers
+and model limits. Removing an override restores the model default.
+
+```json
+{ "method": "thread/context/reload", "id": 42, "params": { "threadId": "thr_123" } }
+```
+
+The response reports the usable `modelContextWindow` and the effective
+`autoCompactTokenLimit` in tokens. Either can be `null` when unknown.
+The request preserves usage counts and history. It starts no turn or
+compaction. If the current context would fill or exceed the new usable
+window, the request leaves the limits unchanged so the user can compact
+explicitly or choose a larger window. A busy thread, invalid configuration,
+or concurrent settings change also prevents the update.
+
 # Environment settings
 
 `turn/settings/update` can replace the environments used by later steps of the running turn; an already-started step and future turns are unchanged. `thread/settings/update` changes the selection for future turns without affecting the running turn. Both accept the same `environments` list as `turn/start`: omission or `null` keeps the selection, and `[]` clears it. A thread settings request that provides `cwd` without an explicit environment list selects the default environments for that directory. Selected environments inherit the thread's configuration.

@@ -1080,6 +1080,7 @@ impl MessageProcessor {
             | ClientRequest::ThreadResume { .. }
             | ClientRequest::ThreadRevert { .. }
             | ClientRequest::ThreadSettingsUpdate { .. }
+            | ClientRequest::ThreadContextReload { .. }
             | ClientRequest::ThreadEnvironmentAttach { .. }
             | ClientRequest::TurnSettingsUpdate { .. }
             | ClientRequest::ThreadDelete { .. }
@@ -1659,6 +1660,9 @@ impl MessageProcessor {
                 self.thread_processor
                     .thread_compact_start(&request_id, params)
                     .await
+            }
+            ClientRequest::ThreadContextReload { params, .. } => {
+                self.thread_processor.thread_context_reload(params).await
             }
             ClientRequest::ThreadBackgroundTerminalsClean { params, .. } => {
                 self.thread_processor

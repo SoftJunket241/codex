@@ -68,6 +68,7 @@ pub use codex_thread::GuardianAuthorizationVersion;
 pub use codex_thread::GuardianRootMessage;
 pub use codex_thread::GuardianRootSnapshot;
 pub use codex_thread::ThreadConfigSnapshot;
+pub use codex_thread::ThreadContextLimits;
 pub use codex_thread::ThreadEnvironmentView;
 pub use codex_thread::ThreadViewSettings;
 pub use codex_thread::TurnAdmissionState;

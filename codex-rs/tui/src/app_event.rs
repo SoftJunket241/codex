@@ -2247,6 +2247,17 @@ pub(crate) enum AppEvent {
 
     YearRecap(crate::chatwidget::year_recap::Action),
 
+    /// Reload the displayed thread's limits without starting a turn.
+    ReloadContext {
+        thread_id: ThreadId,
+    },
+
+    /// Apply a response only to the thread that requested it.
+    ContextReloaded {
+        key: ThreadKey,
+        result: Result<codex_app_server_protocol::ThreadContextReloadResponse, String>,
+    },
+
     /// Generate a recap for the displayed idle thread at the user's request.
     GenerateRecap {
         thread_id: ThreadId,

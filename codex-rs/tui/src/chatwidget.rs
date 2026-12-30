@@ -1263,6 +1263,34 @@ impl ChatWidget {
         }
     }
 
+    pub(crate) fn apply_context_limits(
+        &mut self,
+        limits: codex_app_server_protocol::ThreadContextReloadResponse,
+    ) {
+        let mut info = self.token_info.take().unwrap_or_else(|| TokenUsageInfo {
+            total_token_usage: TokenUsage::default(),
+            last_token_usage: TokenUsage::default(),
+            model_context_window: None,
+        });
+        info.model_context_window = limits.model_context_window;
+        self.apply_token_info(info);
+        self.refresh_status_surfaces();
+        let tokens = |value: Option<i64>| {
+            value.map_or_else(
+                || "unknown".to_string(),
+                codex_protocol::num_format::format_with_separators,
+            )
+        };
+        self.add_info_message(
+            format!(
+                "Reloaded context limits. Usable window {} tokens, auto-compaction threshold {} tokens.",
+                tokens(limits.model_context_window),
+                tokens(limits.auto_compact_token_limit),
+            ),
+            /*hint*/ None,
+        );
+    }
+
     fn apply_token_info(&mut self, info: TokenUsageInfo) {
         self.token_usage_pending = false;
         self.sync_context_window_visibility();

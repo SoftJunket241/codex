@@ -11,6 +11,116 @@ use codex_exec_server::LOCAL_FS;
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
+async fn reload_context_limits_preserves_usage_and_restores_model_defaults() -> anyhow::Result<()> {
+    let (session, _) = make_session_and_context().await;
+    let original = session.get_config().await;
+    let initial = session.selected_model_info().await;
+    let mut usage = TokenUsageInfo {
+        total_token_usage: TokenUsage {
+            total_tokens: 42_000,
+            ..Default::default()
+        },
+        last_token_usage: TokenUsage {
+            total_tokens: 8_000,
+            ..Default::default()
+        },
+        last_usage_includes_reasoning: Some(true),
+        model_context_window: initial.usable_context_window(),
+    };
+    let window_id = {
+        let mut state = session.state.lock().await;
+        state.set_token_info(Some(usage.clone()));
+        state.auto_compact_window_ids().window_id.clone()
+    };
+    let mut next = original.as_ref().clone();
+    next.model_context_window = Some(64_000);
+    next.model_auto_compact_token_limit = Some(48_000);
+    next.model = Some("unrelated-change".into());
+    next.tool_output_token_limit = Some(42);
+
+    let limits = session.reload_context_limits(&original, &next).await?;
+    let loaded = session.get_config().await;
+    assert_eq!(loaded.model, original.model);
+    assert_eq!(
+        loaded.tool_output_token_limit,
+        original.tool_output_token_limit
+    );
+    assert_eq!(loaded.model_context_window, Some(64_000));
+    assert_eq!(loaded.model_auto_compact_token_limit, Some(48_000));
+    let turn = session.new_default_turn().await;
+    assert_eq!(turn.model_info().resolved_context_window(), Some(64_000));
+    assert_eq!(limits.model_context_window, turn.model_context_window());
+    assert_eq!(limits.auto_compact_token_limit, Some(48_000));
+    usage.model_context_window = limits.model_context_window;
+    assert_eq!(session.token_usage_info().await, Some(usage));
+    assert_eq!(
+        session
+            .state
+            .lock()
+            .await
+            .auto_compact_window_ids()
+            .window_id,
+        window_id
+    );
+
+    // A reduction must never discard or silently compact the current history.
+    next.model_context_window = Some(4_000);
+    let err = session
+        .reload_context_limits(&loaded, &next)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("/compact"));
+    assert!(Arc::ptr_eq(&loaded, &session.get_config().await));
+
+    let restored = session.reload_context_limits(&loaded, &original).await?;
+    assert_eq!(
+        restored.model_context_window,
+        initial.usable_context_window()
+    );
+    assert_eq!(
+        restored.auto_compact_token_limit,
+        initial.auto_compact_token_limit()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn reload_context_limits_rejects_busy_stale_and_invalid_updates() -> anyhow::Result<()> {
+    let (session, _) = make_session_and_context().await;
+    let original = session.get_config().await;
+    let mut next = original.as_ref().clone();
+    next.model_auto_compact_token_limit = Some(0);
+    assert!(
+        session
+            .reload_context_limits(&original, &next)
+            .await
+            .is_err()
+    );
+    next.model_auto_compact_token_limit = Some(48_000);
+    *session.active_turn.lock().await = Some(ActiveTurn::default());
+    assert!(
+        session
+            .reload_context_limits(&original, &next)
+            .await
+            .is_err()
+    );
+    *session.active_turn.lock().await = None;
+    assert!(Arc::ptr_eq(&original, &session.get_config().await));
+    session.reload_context_limits(&original, &next).await?;
+    assert!(
+        session
+            .reload_context_limits(&original, &original)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        session.get_config().await.model_auto_compact_token_limit,
+        Some(48_000)
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn guardian_refresh_reports_a_suspended_live_update() -> anyhow::Result<()> {
     struct TestPolicyLoader {
         home: AbsolutePathBuf,

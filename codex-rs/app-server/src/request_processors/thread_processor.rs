@@ -957,6 +957,31 @@ impl ThreadRequestProcessor {
         }
     }
 
+    pub(crate) async fn thread_context_reload(
+        &self,
+        params: ThreadContextReloadParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let (_, thread) = self.load_thread(&params.thread_id).await?;
+        ensure_direct_input_allowed(thread.as_ref()).await?;
+        let current = thread.config().await;
+        let next = self
+            .config_manager
+            .load_latest_config_with_session_layers(&current.config_layer_stack, &current.cwd)
+            .await
+            .map_err(|error| config_load_error(&error))?;
+        let limits = thread
+            .reload_context_limits(&current, &next)
+            .await
+            .map_err(|err| invalid_request(err.to_string()))?;
+        Ok(Some(
+            ThreadContextReloadResponse {
+                model_context_window: limits.model_context_window,
+                auto_compact_token_limit: limits.auto_compact_token_limit,
+            }
+            .into(),
+        ))
+    }
+
     pub(crate) async fn thread_compact_start(
         &self,
         request_id: &ConnectionRequestId,

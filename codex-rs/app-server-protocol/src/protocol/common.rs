@@ -818,6 +818,13 @@ client_request_definitions! {
         serialization: thread_id(params.thread_id),
         response: v2::ThreadCompactStartResponse,
     },
+    #[experimental("thread/context/reload")]
+    /// Refresh the context limits of one idle thread without rewriting its history.
+    ThreadContextReload => "thread/context/reload" {
+        params: v2::ThreadContextReloadParams,
+        serialization: thread_id(params.thread_id),
+        response: v2::ThreadContextReloadResponse,
+    },
     ThreadShellCommand => "thread/shellCommand" {
         params: v2::ThreadShellCommandParams,
         serialization: thread_id(params.thread_id),

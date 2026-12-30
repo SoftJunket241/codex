@@ -229,6 +229,13 @@ pub struct CodexThreadSettingsOverrides {
     pub disabled_plugin_ids: Option<Vec<String>>,
 }
 
+/// Effective context limits for the thread's selected model.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ThreadContextLimits {
+    pub model_context_window: Option<i64>,
+    pub auto_compact_token_limit: Option<i64>,
+}
+
 /// Controls how cloud catalog refresh shares time with catalog lock contention.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CloudCatalogRefreshPolicy {
@@ -1728,6 +1735,15 @@ impl CodexThread {
     /// host provider's failure is returned rather than treated as absent evidence.
     pub async fn guardian_root_snapshot(&self) -> CodexResult<Option<GuardianRootSnapshot>> {
         self.session.guardian_root_snapshot().await
+    }
+
+    /// Apply only the two token limits from a freshly resolved configuration.
+    pub async fn reload_context_limits(
+        &self,
+        expected: &Arc<crate::config::Config>,
+        next: &crate::config::Config,
+    ) -> CodexResult<ThreadContextLimits> {
+        self.session.reload_context_limits(expected, next).await
     }
 
     /// Refresh the thread's layer-backed user config state from a caller-supplied

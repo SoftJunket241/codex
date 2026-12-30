@@ -115,6 +115,8 @@ use codex_app_server_protocol::ThreadBackgroundTerminalsListParams;
 use codex_app_server_protocol::ThreadBackgroundTerminalsListResponse;
 use codex_app_server_protocol::ThreadCompactStartParams;
 use codex_app_server_protocol::ThreadCompactStartResponse;
+use codex_app_server_protocol::ThreadContextReloadParams;
+use codex_app_server_protocol::ThreadContextReloadResponse;
 use codex_app_server_protocol::ThreadDeleteParams;
 use codex_app_server_protocol::ThreadDeleteResponse;
 use codex_app_server_protocol::ThreadForkParams;
@@ -2866,6 +2868,22 @@ impl AppServerSession {
                 .wrap_err("thread/unsubscribe failed in TUI")?;
             Ok(())
         }
+    }
+
+    pub(crate) async fn thread_context_reload(
+        &mut self,
+        thread_id: ThreadId,
+    ) -> Result<ThreadContextReloadResponse> {
+        let request_id = self.next_request_id();
+        self.request_handle
+            .request_typed(ClientRequest::ThreadContextReload {
+                request_id,
+                params: ThreadContextReloadParams {
+                    thread_id: thread_id.to_string(),
+                },
+            })
+            .await
+            .wrap_err("thread/context/reload failed")
     }
 
     pub(crate) async fn thread_compact_start(&mut self, thread_id: ThreadId) -> Result<()> {

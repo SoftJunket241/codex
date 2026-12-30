@@ -149,7 +149,7 @@ pub(crate) struct SessionConfiguration {
     pub(super) turn_extension_init: ExtensionDataInit,
     /// Ordered environments inherited by future turns.
     pub(super) environments: Vec<TurnEnvironmentSelection>,
-    /// Explicit startup overrides used when resolving effective model metadata.
+    /// Explicit model overrides for future turns, including reloaded context limits.
     pub(super) model_info_overrides: ModelInfoOverrides,
 
     /// Developer instructions that supplement the base instructions.
